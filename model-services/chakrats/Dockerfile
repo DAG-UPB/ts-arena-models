@@ -17,6 +17,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # The license check runs once, before the first download; never wait on a browser.
 ENV YHATMODELS_NO_BROWSER=1
+# torch >= 2.13 routes some CUDA ops to Triton, which needs a C compiler this image lacks.
+ENV TORCH_DISABLE_NATIVE_JIT=1
 
 COPY app/ ./app/
 
