@@ -698,6 +698,7 @@
         "hosting": "UPB",
         "architecture": "decoder-only",
         "pretraining_data": "Synthetic series and public real-world time-series data",
+        "description": "Built with ChakraTS-OS by YHat Labs. ChakraTS-OS-10M is licensed under the Chakra Non-Commercial Model License 1.0: https://huggingface.co/yhatlabs/ChakraTS-OS-10M/blob/main/LICENSE.md. Citation: YHat Labs (2026). ChakraTS-OS: open-weight time-series forecasting models. https://huggingface.co/yhatlabs/ChakraTS-OS-10M",
         "publishing_date": "2026-11-20",
         "parameters": {
             "additionalProp1": {}
