@@ -704,5 +704,19 @@
             "additionalProp1": {}
         },
         "organization_id": 41
+    },
+    "simons-297m": {
+        "name": "abel-lab/Simons-297M",
+        "model_type": "TSFM",
+        "model_family": "simons",
+        "model_size": 297,
+        "hosting": "UPB",
+        "architecture": "decoder-only",
+        "pretraining_data": "Public and private real-world time series and synthetic data",
+        "publishing_date": "2026-11-11",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": null
     }
 }

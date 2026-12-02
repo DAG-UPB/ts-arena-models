@@ -78,6 +78,7 @@ include:
   - compose/timestral.yml
   - compose/ci-proto.yml
   - compose/chakrats.yml
+  - compose/simons.yml
 
 volumes:
   arena-db:
