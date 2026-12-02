@@ -1,0 +1,39 @@
+# Pinned 2026-12-01: the full set resolved for simons-forecasting 0.1.3.post3 on Python 3.12 (Linux).
+# Bump deliberately, then rebuild and test.
+fastapi==0.141.1
+uvicorn==0.52.4
+pydantic==2.13.4
+python-dateutil==2.9.0.post0
+simons-forecasting==0.1.3.post3
+torch==2.13.0
+numpy==2.5.3
+huggingface-hub==2.0.0
+safetensors==0.8.0
+
+# Transitive deps, pinned explicitly.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+filelock==4.3.2
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore2==2.17.0
+httpx2==2.17.0
+idna==3.20
+jinja2==3.1.6
+markupsafe==3.0.4
+mpmath==1.3.0
+networkx==3.7
+packaging==26.4
+pydantic-core==2.46.4
+pyyaml==6.0.4
+setuptools==84.2.1
+six==1.17.0
+starlette==1.10.0
+sympy==1.14.0
+tqdm==4.70.1
+truststore==0.10.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
