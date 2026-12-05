@@ -718,5 +718,75 @@
             "additionalProp1": {}
         },
         "organization_id": 44
+    },
+    "chronos-3-tiny": {
+        "name": "amazon/chronos-3-tiny",
+        "model_type": "TSFM",
+        "model_family": "chronos",
+        "model_size": 25,
+        "hosting": "UPB",
+        "architecture": "encoder-only",
+        "pretraining_data": "real-world and synthetic datasets",
+        "publishing_date": "2026-12-04",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 5
+    },
+    "chronos-3-mini": {
+        "name": "amazon/chronos-3-mini",
+        "model_type": "TSFM",
+        "model_family": "chronos",
+        "model_size": 46,
+        "hosting": "UPB",
+        "architecture": "encoder-only",
+        "pretraining_data": "real-world and synthetic datasets",
+        "publishing_date": "2026-12-04",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 5
+    },
+    "chronos-3-small": {
+        "name": "amazon/chronos-3-small",
+        "model_type": "TSFM",
+        "model_family": "chronos",
+        "model_size": 156,
+        "hosting": "UPB",
+        "architecture": "encoder-only",
+        "pretraining_data": "real-world and synthetic datasets",
+        "publishing_date": "2026-12-04",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 5
+    },
+    "chronos-3-base": {
+        "name": "amazon/chronos-3-base",
+        "model_type": "TSFM",
+        "model_family": "chronos",
+        "model_size": 473,
+        "hosting": "UPB",
+        "architecture": "encoder-only",
+        "pretraining_data": "real-world and synthetic datasets",
+        "publishing_date": "2026-12-04",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 5
+    },
+    "chronos-3-large": {
+        "name": "amazon/chronos-3-large",
+        "model_type": "TSFM",
+        "model_family": "chronos",
+        "model_size": 1507,
+        "hosting": "UPB",
+        "architecture": "encoder-only",
+        "pretraining_data": "real-world and synthetic datasets",
+        "publishing_date": "2026-12-04",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 5
     }
 }

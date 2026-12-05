@@ -1,0 +1,45 @@
+services:
+  chronos3-template: &chronos3-template
+    extends:
+      file: base.yml
+      service: gpu-model-base
+    image: chronos3
+    build:
+      context: ../model-services/chronos3
+      dockerfile: Dockerfile
+    profiles: ["chronos3", "all-models"]
+
+  chronos-3-tiny:
+    <<: *chronos3-template
+    environment:
+      - MODEL_ID=amazon/chronos-3-tiny
+      - MODEL_REVISION=2e83f1493447bff4ff28c9e810298afca3d52273
+      - HF_HOME=/models/huggingface
+
+  chronos-3-mini:
+    <<: *chronos3-template
+    environment:
+      - MODEL_ID=amazon/chronos-3-mini
+      - MODEL_REVISION=5cb6b99d5bc3d8c2817dd54045e683835aba4746
+      - HF_HOME=/models/huggingface
+
+  chronos-3-small:
+    <<: *chronos3-template
+    environment:
+      - MODEL_ID=amazon/chronos-3-small
+      - MODEL_REVISION=807c03969daac1d7048aa2af2b7dadcee11d4747
+      - HF_HOME=/models/huggingface
+
+  chronos-3-base:
+    <<: *chronos3-template
+    environment:
+      - MODEL_ID=amazon/chronos-3-base
+      - MODEL_REVISION=82143e8cca0640097599f53020829e66423e1f20
+      - HF_HOME=/models/huggingface
+
+  chronos-3-large:
+    <<: *chronos3-template
+    environment:
+      - MODEL_ID=amazon/chronos-3-large
+      - MODEL_REVISION=7145d9f8c5e26d06b13dd03a26cb3276e22be9f6
+      - HF_HOME=/models/huggingface
