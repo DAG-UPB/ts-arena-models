@@ -79,6 +79,7 @@ include:
   - compose/ci-proto.yml
   - compose/chakrats.yml
   - compose/simons.yml
+  - compose/chronos3.yml
 
 volumes:
   arena-db:
