@@ -80,6 +80,7 @@ include:
   - compose/chakrats.yml
   - compose/simons.yml
   - compose/chronos3.yml
+  - compose/timeh2o.yml
 
 volumes:
   arena-db:
