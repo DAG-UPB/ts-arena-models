@@ -788,5 +788,33 @@
             "additionalProp1": {}
         },
         "organization_id": 5
+    },
+    "timeh2o-v1": {
+        "name": "h2oai/timeh2o-v1",
+        "model_type": "TSFM",
+        "model_family": "timeh2o",
+        "model_size": 109,
+        "hosting": "UPB",
+        "architecture": "decoder-only",
+        "pretraining_data": "Public real-world time series and synthetic series from a prior over temporal causal models",
+        "publishing_date": "2026-12-08",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 46
+    },
+    "timeh2o-v1-tiny": {
+        "name": "h2oai/timeh2o-v1-tiny",
+        "model_type": "TSFM",
+        "model_family": "timeh2o",
+        "model_size": 6,
+        "hosting": "UPB",
+        "architecture": "decoder-only",
+        "pretraining_data": "Public real-world time series and synthetic series from a prior over temporal causal models",
+        "publishing_date": "2026-12-08",
+        "parameters": {
+            "additionalProp1": {}
+        },
+        "organization_id": 46
     }
 }
