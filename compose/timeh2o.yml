@@ -1,0 +1,27 @@
+services:
+  timeh2o-template: &timeh2o-template
+    extends:
+      file: base.yml
+      service: gpu-model-base
+    image: timeh2o
+    build:
+      context: ../model-services/timeh2o
+      dockerfile: Dockerfile
+    profiles: ["timeh2o", "all-models"]
+
+  # h2oai/timeh2o-v1* are gated HF repos: needs a read token whose account accepted the terms
+  timeh2o-v1:
+    <<: *timeh2o-template
+    environment:
+      - MODEL_ID=h2oai/timeh2o-v1
+      - MODEL_REVISION=1310be782553943a4c520d2810a98ce8f56b2709
+      - HF_HOME=/models/huggingface
+      - HF_TOKEN=${HF_READ_TOKEN:-}
+
+  timeh2o-v1-tiny:
+    <<: *timeh2o-template
+    environment:
+      - MODEL_ID=h2oai/timeh2o-v1-tiny
+      - MODEL_REVISION=33e4aa27a3d8c971419c2c4a0cdab9c0a10a687e
+      - HF_HOME=/models/huggingface
+      - HF_TOKEN=${HF_READ_TOKEN:-}
