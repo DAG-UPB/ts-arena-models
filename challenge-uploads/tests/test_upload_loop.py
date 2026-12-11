@@ -262,3 +262,120 @@ def test_a_round_with_no_usable_deadline_counts_as_open():
     assert m.registration_is_open({"id": 1}) is True
     assert m.registration_is_open({"id": 1, "registration_end": "not a date"}) is True
     assert m.registration_deadline({"id": 1}) is None
+
+
+# --- uploads run in the background while the next model predicts (models-46) --
+
+import threading  # noqa: E402
+
+THREE = MODELS + [("container-c", "Vendor/C")]
+
+
+class Runs:
+    """Stands in for ModelRunsWriter: keeps the rows and the thread that wrote each."""
+
+    def __init__(self):
+        self.rows, self.threads = [], []
+
+    def record(self, row):
+        self.rows.append(row)
+        self.threads.append(threading.current_thread().name)
+        return True
+
+
+def test_the_next_model_predicts_while_the_previous_one_uploads(uploader, monkeypatch):
+    """Round 13768: ~3.3 s of upload POST per model, in between the predictions, pushed
+    the tail of a 50-model roster out of the 15-minute window."""
+    b_predicting = threading.Event()
+
+    def predict(name, *a, **k):
+        if name == "container-b":
+            b_predicting.set()
+        return [[{"ts": "x", "value": 1.0} for _ in range(3)]]
+
+    overlapped = []
+
+    def upload(round_id, model_name, forecasts, deadline=None):
+        if model_name == "container-a":
+            overlapped.append(b_predicting.wait(timeout=5))
+        return {"points_inserted": 3}
+
+    monkeypatch.setattr(m, "predict_with_model", predict)
+    monkeypatch.setattr(m, "upload_forecasts", upload)
+    assert m.process_challenge(OPEN_ROUND, MODELS) is True
+    assert overlapped == [True], "container-a's upload did not overlap container-b's prediction"
+
+
+def test_uploads_keep_roster_order_and_the_round_waits_for_them(uploader, monkeypatch):
+    done = []
+
+    def upload(round_id, model_name, forecasts, deadline=None):
+        if model_name == "container-a":
+            threading.Event().wait(0.2)  # slower than the remaining predictions
+        done.append(model_name)
+        return {"points_inserted": 3}
+
+    monkeypatch.setattr(m, "upload_forecasts", upload)
+    submitted = set()
+    assert m.process_challenge(OPEN_ROUND, THREE, submitted=submitted) is True
+    assert done == ["container-a", "container-b", "container-c"]
+    assert submitted == {"Vendor/A", "Vendor/B", "Vendor/C"}
+
+
+def test_a_slow_failing_upload_still_keeps_the_round_open(uploader, monkeypatch):
+    """The verdict on the round must wait for the last upload, not race it."""
+    def upload(round_id, model_name, forecasts, deadline=None):
+        if model_name == "container-b":
+            threading.Event().wait(0.2)
+            raise requests.exceptions.ConnectionError("refused")
+        return {"points_inserted": 3}
+
+    monkeypatch.setattr(m, "upload_forecasts", upload)
+    submitted = set()
+    assert m.process_challenge(OPEN_ROUND, MODELS, submitted=submitted) is False
+    assert submitted == {"Vendor/A"}
+
+
+def test_each_run_row_keeps_its_own_model_s_numbers(uploader, monkeypatch):
+    """The worker writes the row after the loop has moved on to the next model. It must
+    not pick up the next model's metrics or timings."""
+    runs = Runs()
+    monkeypatch.setattr(m, "MODEL_RUNS", runs)
+    inference = {"container-a": 100, "container-b": 200, "container-c": 300}
+    b_done = threading.Event()
+
+    def predict(name, histories, horizon, freq, metrics_out=None):
+        metrics_out.update({"inference_ms": inference[name]})
+        if name == "container-c":
+            b_done.set()
+            return None  # a predict failure is written by the worker too
+        return [[{"ts": "x", "value": 1.0} for _ in range(3)]]
+
+    def upload(round_id, model_name, forecasts, deadline=None):
+        if model_name == "container-a":
+            b_done.wait(timeout=5)
+        return {"points_inserted": 3}
+
+    monkeypatch.setattr(m, "predict_with_model", predict)
+    monkeypatch.setattr(m, "upload_forecasts", upload)
+    m.process_challenge(OPEN_ROUND, THREE)
+
+    got = {r["model_name"]: (r["inference_ms"], r["config_name"], r["status"], r["failed_stage"])
+           for r in runs.rows}
+    assert got == {"container-a": (100, "Vendor/A", "SUCCESS", None),
+                   "container-b": (200, "Vendor/B", "SUCCESS", None),
+                   "container-c": (300, "Vendor/C", "FAILURE", "predict")}
+    assert [r["model_name"] for r in runs.rows] == ["container-a", "container-b", "container-c"]
+    assert len(set(runs.threads)) == 1 and runs.threads[0].startswith("upload"), \
+        "one writer thread for model_runs"
+
+
+def test_background_upload_can_be_turned_off(uploader, monkeypatch):
+    monkeypatch.setattr(m, "BACKGROUND_UPLOAD", False)
+    runs = Runs()
+    monkeypatch.setattr(m, "MODEL_RUNS", runs)
+    monkeypatch.setattr(m, "upload_forecasts", lambda *a, **k: {"points_inserted": 3})
+    submitted = set()
+    assert m.process_challenge(OPEN_ROUND, MODELS, submitted=submitted) is True
+    assert submitted == {"Vendor/A", "Vendor/B"}
+    assert set(runs.threads) == {threading.main_thread().name}
