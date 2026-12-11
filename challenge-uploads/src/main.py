@@ -7,6 +7,7 @@ import re
 import socket
 import csv
 import traceback
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
@@ -64,6 +65,8 @@ logger = logging.getLogger(__name__)
 API_BASE_URL = os.environ.get("API_BASE_URL", "http://localhost:8457")
 MASTER_CONTROLLER_URL = os.environ.get("MASTER_CONTROLLER_URL", "http://localhost:8456")
 REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "600"))
+# Per-attempt timeout of the forecast upload POST, further cut to the time left in the window.
+UPLOAD_TIMEOUT = float(os.environ.get("UPLOAD_TIMEOUT", "60"))
 API_KEY = os.environ.get("API_UPLOAD_KEY", "default_api_key")
 CHECK_INTERVAL = int(os.environ.get("CHECK_INTERVAL", "60"))
 USER_ID = os.environ.get("USER_ID")
@@ -77,6 +80,9 @@ LOG_RETENTION_DAYS = int(os.environ.get("LOG_RETENTION_DAYS", "3"))
 MODEL_RUNS_DB = os.environ.get("MODEL_RUNS_DB", os.path.join(LOG_DIR, "model_runs.duckdb"))
 MODEL_RUNS = ModelRunsWriter(MODEL_RUNS_DB)
 HOST_NAME = os.environ.get("HOST_NAME") or socket.gethostname()
+# Upload each forecast while the next model predicts; "0" uploads in between instead.
+BACKGROUND_UPLOAD = os.environ.get("BACKGROUND_UPLOAD", "1").strip().lower() not in (
+    "0", "false", "no", "off")
 # models.model_info.name -> models.model_info.id, from GET /models at startup.
 MODEL_IDS: Dict[str, int] = {}
 
@@ -160,11 +166,13 @@ def http_get(path: str, with_auth: bool = True) -> requests.Response:
         raise
 
 
-def http_post(path: str, json_data: Dict[str, Any]) -> requests.Response:
+def http_post(path: str, json_data: Dict[str, Any],
+              timeout: Optional[float] = None) -> requests.Response:
     url = f"{API_BASE_URL}{path}"
     logger.debug(f"POST {url}")
     try:
-        resp = requests.post(url, json=json_data, timeout=REQUEST_TIMEOUT, headers={"X-API-Key": API_KEY})
+        resp = requests.post(url, json=json_data, timeout=timeout or REQUEST_TIMEOUT,
+                             headers={"X-API-Key": API_KEY})
         resp.raise_for_status()
         return resp
     except requests.exceptions.HTTPError as e:
@@ -484,6 +492,14 @@ def _is_retryable(exc: Exception) -> bool:
     return False
 
 
+def upload_timeout(deadline: Optional[datetime]) -> float:
+    """A hung POST must not hold the upload queue past the end of the window."""
+    if deadline is None:
+        return UPLOAD_TIMEOUT
+    left = (deadline - datetime.now(timezone.utc)).total_seconds()
+    return max(5.0, min(UPLOAD_TIMEOUT, left))
+
+
 def upload_forecasts(round_id: int, model_name: str, forecasts: List[Dict[str, Any]],
                      deadline: Optional[datetime] = None) -> Dict[str, Any]:
     """Upload forecasts for a challenge round, retrying transient failures.
@@ -511,7 +527,8 @@ def upload_forecasts(round_id: int, model_name: str, forecasts: List[Dict[str, A
     attempt = 0
     while True:
         try:
-            resp = http_post("/api/v1/forecasts/upload", json_data=payload)
+            resp = http_post("/api/v1/forecasts/upload", json_data=payload,
+                             timeout=upload_timeout(deadline))
             break
         except Exception as e:
             out_of_time = deadline is not None and datetime.now(timezone.utc) >= deadline
@@ -586,6 +603,13 @@ def registration_is_open(challenge: Dict[str, Any]) -> bool:
     """Can this round still accept an upload? Used to bound every retry (models #14)."""
     deadline = registration_deadline(challenge)
     return deadline is None or datetime.now(timezone.utc) < deadline
+
+
+def _log_worker_crash(future: Future):
+    """The worker jobs catch their own errors; this only reports one that slipped through."""
+    exc = future.exception()
+    if exc is not None:
+        logger.error(f"Upload worker job failed: {type(exc).__name__}: {exc}")
 
 
 # --- Main ---
@@ -713,60 +737,45 @@ def process_challenge(challenge: Dict[str, Any], active_models: List[Tuple[str, 
         "context_points_max": max(len(h) for h in histories),
     }
 
-    for container_name, api_model_name in pending:
-        logger.info(f"  Creating predictions with container {container_name} for model {api_model_name}")
-
-        t_start: Optional[float] = None
-        started_at = datetime.now(timezone.utc)
-        metrics: Dict[str, Any] = {}
-        predict_s: Optional[float] = None
-
-        def record_run(status: str, failed_stage: Optional[str] = None, error: str = ""):
-            # Best-effort by construction (models-25): runs after the upload attempt, and
-            # nothing in here may raise into the round.
-            try:
-                total_s = predict_s if predict_s is not None else (
-                    time.perf_counter() - t_start if t_start is not None else None)
-                MODEL_RUNS.record({
-                    **metrics, **workload,
-                    "round_id": int(round_id),
-                    "model_id": MODEL_IDS.get(container_name),
-                    "user_id": int(USER_ID) if USER_ID and str(USER_ID).isdigit() else None,
-                    "model_name": container_name,
-                    "config_name": api_model_name,
-                    "challenge_name": challenge_name,
-                    "attempt": retry,
-                    "started_at": started_at,
-                    "finished_at": started_at + timedelta(seconds=total_s or 0),
-                    "total_ms": int(round(total_s * 1000)) if total_s is not None else None,
-                    "status": status,
-                    "failed_stage": failed_stage,
-                    "error_message": error[:2000] or None,
-                    "host": HOST_NAME,
-                })
-            except Exception as e:
-                logger.error(f"Could not build model run record (forecast unaffected): {e}")
-
+    def record_run(container_name: str, api_model_name: str, started_at: datetime,
+                   metrics: Dict[str, Any], total_s: Optional[float], status: str,
+                   failed_stage: Optional[str] = None, error: str = ""):
+        # Best-effort (models-25): nothing in here may raise into the round. Per-model
+        # values are arguments, not loop variables: the upload worker runs this later.
         try:
-            # Predict uses container_name — measure inference time
-            t_start = time.perf_counter()
-            predictions = predict_with_model(container_name, histories, horizon_steps, model_freq,
-                                             metrics_out=metrics)
-            duration_s = predict_s = time.perf_counter() - t_start
+            MODEL_RUNS.record({
+                **metrics, **workload,
+                "round_id": int(round_id),
+                "model_id": MODEL_IDS.get(container_name),
+                "user_id": int(USER_ID) if USER_ID and str(USER_ID).isdigit() else None,
+                "model_name": container_name,
+                "config_name": api_model_name,
+                "challenge_name": challenge_name,
+                "attempt": retry,
+                "started_at": started_at,
+                "finished_at": started_at + timedelta(seconds=total_s or 0),
+                "total_ms": int(round(total_s * 1000)) if total_s is not None else None,
+                "status": status,
+                "failed_stage": failed_stage,
+                "error_message": error[:2000] or None,
+                "host": HOST_NAME,
+            })
+        except Exception as e:
+            logger.error(f"Could not build model run record (forecast unaffected): {e}")
 
-            if not predictions:
-                logger.warning(f"  No predictions for container {container_name} ({duration_s:.2f}s)")
-                log_participation(str(round_id), challenge_name, container_name, api_model_name,
-                                  "FAILURE", "Prediction returned None or invalid format",
-                                  duration_s=duration_s)
-                record_run("FAILURE", "predict", "Prediction returned None or invalid format")
-                continue
+    def predict_failed(container_name: str, api_model_name: str, started_at: datetime,
+                       metrics: Dict[str, Any], duration_s: float, message: str, error: str):
+        log_participation(str(round_id), challenge_name, container_name, api_model_name,
+                          "FAILURE", message, duration_s=duration_s)
+        record_run(container_name, api_model_name, started_at, metrics, duration_s,
+                   "FAILURE", "predict", error)
 
-            logger.info(f"  Prediction done in {duration_s:.2f}s ({container_name})")
-
-            # Format forecasts
-            forecasts = format_forecasts(predictions, series_names, max_timestamps, frequency_delta)
-
+    def upload_and_record(container_name: str, api_model_name: str, started_at: datetime,
+                          metrics: Dict[str, Any], predict_s: float, predictions: Any):
+        t_upload = time.perf_counter()
+        try:
+            forecasts = format_forecasts(predictions, series_names, max_timestamps,
+                                         frequency_delta)
             # Upload uses api_model_name
             result = upload_forecasts(int(round_id), container_name, forecasts,
                                       deadline=deadline)
@@ -778,26 +787,84 @@ def process_challenge(challenge: Dict[str, Any], active_models: List[Tuple[str, 
                 f"Stored {result.get('points_inserted', result.get('forecasts_inserted', '?'))} points "
                 f"({result.get('probabilistic_points_inserted', '?')} with quantiles) "
                 f"across {len(forecasts)} series",
-                duration_s=duration_s)
-            record_run("SUCCESS")
+                duration_s=predict_s)
+            record_run(container_name, api_model_name, started_at, metrics, predict_s, "SUCCESS")
 
         except UploadRejected as e:
             # Content the platform refused. Deterministic — do not re-attempt this round.
-            duration_s = (time.perf_counter() - t_start) if t_start is not None else None
             refused.add(api_model_name)
             logger.error(f"Upload refused for {container_name}, not retrying this round: {e}")
             log_participation(str(round_id), challenge_name, container_name, api_model_name,
-                              "FAILURE", f"refused: {e}", duration_s=duration_s)
-            record_run("FAILURE", "upload", f"refused: {e}")
+                              "FAILURE", f"refused: {e}",
+                              duration_s=predict_s + time.perf_counter() - t_upload)
+            record_run(container_name, api_model_name, started_at, metrics, predict_s,
+                       "FAILURE", "upload", f"refused: {e}")
 
         except Exception as e:
-            duration_s = (time.perf_counter() - t_start) if t_start is not None else None
             error_details = traceback.format_exc()
             logger.error(f"Error processing model {container_name}: {e}")
             log_participation(str(round_id), challenge_name, container_name, api_model_name,
                               "FAILURE", f"{str(e)}\n{error_details}",
-                              duration_s=duration_s)
-            record_run("FAILURE", "upload" if predict_s is not None else "predict", str(e))
+                              duration_s=predict_s + time.perf_counter() - t_upload)
+            record_run(container_name, api_model_name, started_at, metrics, predict_s,
+                       "FAILURE", "upload", str(e))
+
+    # One worker: uploads stay sequential and in roster order, and it is the only writer
+    # of the participation log and model_runs. The round is judged after it has drained.
+    background = ThreadPoolExecutor(max_workers=1, thread_name_prefix="upload") \
+        if BACKGROUND_UPLOAD else None
+
+    def hand_off(fn, *args):
+        if background is None:
+            fn(*args)
+            return
+        future = background.submit(fn, *args)
+        future.add_done_callback(_log_worker_crash)
+
+    try:
+        for i, (container_name, api_model_name) in enumerate(pending):
+            if deadline is not None and datetime.now(timezone.utc) >= deadline:
+                # Nothing predicted from here on could still be uploaded.
+                skipped = pending[i:]
+                logger.error(f"Round {round_id}: registration closed, not predicting "
+                             f"{len(skipped)} remaining model(s)")
+                for c, a in skipped:
+                    hand_off(log_participation, str(round_id), challenge_name, c, a,
+                             "FAILURE", "registration closed before prediction")
+                break
+
+            logger.info(f"  Creating predictions with container {container_name} "
+                        f"for model {api_model_name}")
+
+            started_at = datetime.now(timezone.utc)
+            metrics: Dict[str, Any] = {}
+            t_start = time.perf_counter()
+            try:
+                # Predict uses container_name — measure inference time
+                predictions = predict_with_model(container_name, histories, horizon_steps,
+                                                 model_freq, metrics_out=metrics)
+            except Exception as e:
+                duration_s = time.perf_counter() - t_start
+                error_details = traceback.format_exc()
+                logger.error(f"Error processing model {container_name}: {e}")
+                hand_off(predict_failed, container_name, api_model_name, started_at, metrics,
+                         duration_s, f"{str(e)}\n{error_details}", str(e))
+                continue
+
+            predict_s = time.perf_counter() - t_start
+            if not predictions:
+                logger.warning(f"  No predictions for container {container_name} ({predict_s:.2f}s)")
+                hand_off(predict_failed, container_name, api_model_name, started_at, metrics,
+                         predict_s, "Prediction returned None or invalid format",
+                         "Prediction returned None or invalid format")
+                continue
+
+            logger.info(f"  Prediction done in {predict_s:.2f}s ({container_name})")
+            hand_off(upload_and_record, container_name, api_model_name, started_at, metrics,
+                     predict_s, predictions)
+    finally:
+        if background is not None:
+            background.shutdown(wait=True)
 
     outstanding = [a for _, a in active_models if a not in submitted and a not in refused]
     if not outstanding:

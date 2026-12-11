@@ -12,7 +12,7 @@ The service performs the following steps:
 4. **Context Data**: Loads historical data via `GET /api/v1/challenge/{round_id}/context-data` with API key
 5. **Prediction**: Sends history data to the Master Controller (`POST http://master-controller:8456/predict`) for each configured model
 6. **Formatting**: Formats predictions according to API specification with correct timestamps based on frequency
-7. **Upload**: Uploads forecasts via `POST /api/v1/forecasts/upload`
+7. **Upload**: Uploads forecasts via `POST /api/v1/forecasts/upload`. The upload runs on a background thread while the next model predicts, one upload at a time in roster order. A round counts as settled only after every upload has returned and been verified. Once registration has closed, the remaining models are skipped instead of predicted.
 
 ## Configuration
 
@@ -26,7 +26,9 @@ Environment variables in `.env`:
   {"1": "timesfm", "2": "sundial", "3": "chronos-bolt", ...}
   ```
 - `CHECK_INTERVAL`: Interval in seconds between challenge checks (Default: 60)
+- `BACKGROUND_UPLOAD`: Upload each forecast while the next model predicts (Default: `1`). Set to `0` to upload between predictions instead
 - `REQUEST_TIMEOUT`: Timeout for HTTP requests in seconds (Default: 600)
+- `UPLOAD_TIMEOUT`: Timeout per forecast upload attempt in seconds, further capped by the time left until `registration_end` (Default: 60)
 - `LOG_LEVEL`: Log level (DEBUG, INFO, WARNING, ERROR)
 
 ## Build & Run
