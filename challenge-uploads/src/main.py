@@ -65,6 +65,8 @@ logger = logging.getLogger(__name__)
 API_BASE_URL = os.environ.get("API_BASE_URL", "http://localhost:8457")
 MASTER_CONTROLLER_URL = os.environ.get("MASTER_CONTROLLER_URL", "http://localhost:8456")
 REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "600"))
+# Per-attempt timeout of the forecast upload POST, further cut to the time left in the window.
+UPLOAD_TIMEOUT = float(os.environ.get("UPLOAD_TIMEOUT", "60"))
 API_KEY = os.environ.get("API_UPLOAD_KEY", "default_api_key")
 CHECK_INTERVAL = int(os.environ.get("CHECK_INTERVAL", "60"))
 USER_ID = os.environ.get("USER_ID")
@@ -78,8 +80,7 @@ LOG_RETENTION_DAYS = int(os.environ.get("LOG_RETENTION_DAYS", "3"))
 MODEL_RUNS_DB = os.environ.get("MODEL_RUNS_DB", os.path.join(LOG_DIR, "model_runs.duckdb"))
 MODEL_RUNS = ModelRunsWriter(MODEL_RUNS_DB)
 HOST_NAME = os.environ.get("HOST_NAME") or socket.gethostname()
-# models-46: upload each forecast while the next model predicts. "0"/"false" falls back to
-# uploading in between, the behaviour before.
+# Upload each forecast while the next model predicts; "0" uploads in between instead.
 BACKGROUND_UPLOAD = os.environ.get("BACKGROUND_UPLOAD", "1").strip().lower() not in (
     "0", "false", "no", "off")
 # models.model_info.name -> models.model_info.id, from GET /models at startup.
@@ -165,11 +166,13 @@ def http_get(path: str, with_auth: bool = True) -> requests.Response:
         raise
 
 
-def http_post(path: str, json_data: Dict[str, Any]) -> requests.Response:
+def http_post(path: str, json_data: Dict[str, Any],
+              timeout: Optional[float] = None) -> requests.Response:
     url = f"{API_BASE_URL}{path}"
     logger.debug(f"POST {url}")
     try:
-        resp = requests.post(url, json=json_data, timeout=REQUEST_TIMEOUT, headers={"X-API-Key": API_KEY})
+        resp = requests.post(url, json=json_data, timeout=timeout or REQUEST_TIMEOUT,
+                             headers={"X-API-Key": API_KEY})
         resp.raise_for_status()
         return resp
     except requests.exceptions.HTTPError as e:
@@ -489,6 +492,14 @@ def _is_retryable(exc: Exception) -> bool:
     return False
 
 
+def upload_timeout(deadline: Optional[datetime]) -> float:
+    """A hung POST must not hold the upload queue past the end of the window."""
+    if deadline is None:
+        return UPLOAD_TIMEOUT
+    left = (deadline - datetime.now(timezone.utc)).total_seconds()
+    return max(5.0, min(UPLOAD_TIMEOUT, left))
+
+
 def upload_forecasts(round_id: int, model_name: str, forecasts: List[Dict[str, Any]],
                      deadline: Optional[datetime] = None) -> Dict[str, Any]:
     """Upload forecasts for a challenge round, retrying transient failures.
@@ -516,7 +527,8 @@ def upload_forecasts(round_id: int, model_name: str, forecasts: List[Dict[str, A
     attempt = 0
     while True:
         try:
-            resp = http_post("/api/v1/forecasts/upload", json_data=payload)
+            resp = http_post("/api/v1/forecasts/upload", json_data=payload,
+                             timeout=upload_timeout(deadline))
             break
         except Exception as e:
             out_of_time = deadline is not None and datetime.now(timezone.utc) >= deadline
@@ -728,9 +740,8 @@ def process_challenge(challenge: Dict[str, Any], active_models: List[Tuple[str, 
     def record_run(container_name: str, api_model_name: str, started_at: datetime,
                    metrics: Dict[str, Any], total_s: Optional[float], status: str,
                    failed_stage: Optional[str] = None, error: str = ""):
-        # Best-effort by construction (models-25): runs after the upload attempt, and
-        # nothing in here may raise into the round. Everything per model is passed in,
-        # not read from the loop: the upload worker runs this while the loop has moved on.
+        # Best-effort (models-25): nothing in here may raise into the round. Per-model
+        # values are arguments, not loop variables: the upload worker runs this later.
         try:
             MODEL_RUNS.record({
                 **metrics, **workload,
@@ -798,12 +809,8 @@ def process_challenge(challenge: Dict[str, Any], active_models: List[Tuple[str, 
             record_run(container_name, api_model_name, started_at, metrics, predict_s,
                        "FAILURE", "upload", str(e))
 
-    # models-46: the upload POST runs on one background thread while the next model
-    # predicts, instead of in between. One worker keeps the uploads sequential and in
-    # roster order, so the API sees the same load as before, and it is the only thread
-    # that writes the participation log and model_runs. The round is judged below only
-    # after the worker has drained, so a model still counts as submitted only once its
-    # upload is verified.
+    # One worker: uploads stay sequential and in roster order, and it is the only writer
+    # of the participation log and model_runs. The round is judged after it has drained.
     background = ThreadPoolExecutor(max_workers=1, thread_name_prefix="upload") \
         if BACKGROUND_UPLOAD else None
 
@@ -815,7 +822,17 @@ def process_challenge(challenge: Dict[str, Any], active_models: List[Tuple[str, 
         future.add_done_callback(_log_worker_crash)
 
     try:
-        for container_name, api_model_name in pending:
+        for i, (container_name, api_model_name) in enumerate(pending):
+            if deadline is not None and datetime.now(timezone.utc) >= deadline:
+                # Nothing predicted from here on could still be uploaded.
+                skipped = pending[i:]
+                logger.error(f"Round {round_id}: registration closed, not predicting "
+                             f"{len(skipped)} remaining model(s)")
+                for c, a in skipped:
+                    hand_off(log_participation, str(round_id), challenge_name, c, a,
+                             "FAILURE", "registration closed before prediction")
+                break
+
             logger.info(f"  Creating predictions with container {container_name} "
                         f"for model {api_model_name}")
 
